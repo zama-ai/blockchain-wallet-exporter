@@ -125,6 +125,11 @@ serviceMonitor:
   scrapeTimeout: 10s
   # Namespace for ServiceMonitor (defaults to release namespace)
   namespace: ""
+  # RelabelConfigs applied to samples before scraping (target relabeling)
+  relabelings: []
+  # MetricRelabelConfigs applied to samples before ingestion (e.g. map
+  # account_name -> party_name so the KMS dashboard join works)
+  metricRelabelings: []
 
 # Additional volumes on the output Deployment definition.
 volumes: []
