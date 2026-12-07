@@ -75,6 +75,7 @@ This command removes all Kubernetes resources associated with the chart.
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `replicaCount` | Number of replicas | `1` |
+| `strategy` | Deployment strategy | `{type: Recreate}` |
 | `image.repository` | Image repository | `ghcr.io/zama-ai/blockchain-wallet-exporter/blockchain-wallet-exporter` |
 | `image.tag` | Image tag | `""` (uses appVersion) |
 | `image.pullPolicy` | Image pull policy | `IfNotPresent` |

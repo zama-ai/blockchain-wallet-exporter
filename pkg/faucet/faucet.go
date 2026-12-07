@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/zama-ai/blockchain-wallet-exporter/pkg/logger"
@@ -332,6 +333,59 @@ func (c *Client) GetSessionStatus(ctx context.Context, session string) (*Session
 	}
 
 	return &statusResp, nil
+}
+
+// QueueStatusResponse is the faucet's /api/getQueueStatus payload: the claims
+// it is holding or has sent, plus the last 30 minutes of history.
+type QueueStatusResponse struct {
+	Claims []QueuedClaim `json:"claims"`
+}
+
+// QueuedClaim is one claim from the faucet's queue status.
+type QueuedClaim struct {
+	Target string `json:"target"`
+	Status string `json:"status"`
+}
+
+// HasPendingClaim reports whether the faucet has a claim for address that is
+// not mined yet: queued, being sent, or sent and waiting for a receipt.
+// The faucet caches this endpoint for 10 seconds.
+func (c *Client) HasPendingClaim(ctx context.Context, address string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/api/getQueueStatus", nil)
+	if err != nil {
+		return false, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("failed to make request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return false, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("received non-200 status code: %d, body: %s", resp.StatusCode, string(body))
+	}
+
+	var queueResp QueueStatusResponse
+	if err := json.Unmarshal(body, &queueResp); err != nil {
+		return false, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+
+	for _, claim := range queueResp.Claims {
+		if !strings.EqualFold(claim.Target, address) {
+			continue
+		}
+		switch claim.Status {
+		case "queue", "processing", "pending":
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // waitForConfirmation polls the session status until it's confirmed or timeout
