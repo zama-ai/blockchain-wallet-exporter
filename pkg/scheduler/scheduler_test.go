@@ -60,7 +60,15 @@ func (m *mockModuleCollector) Name() string {
 
 // mockFauceter is a mock implementation of Fauceter for testing.
 type mockFauceter struct {
-	fundWithRetryFunc func(ctx context.Context, address string, amountBaseUnit float64, maxRetries int) (*faucet.FaucetResult, error)
+	fundWithRetryFunc   func(ctx context.Context, address string, amountBaseUnit float64, maxRetries int) (*faucet.FaucetResult, error)
+	hasPendingClaimFunc func(ctx context.Context, address string) (bool, error)
+}
+
+func (m *mockFauceter) HasPendingClaim(ctx context.Context, address string) (bool, error) {
+	if m.hasPendingClaimFunc != nil {
+		return m.hasPendingClaimFunc(ctx, address)
+	}
+	return false, nil
 }
 
 func (m *mockFauceter) FundAccountWithRetry(ctx context.Context, address string, amountBaseUnit float64, maxRetries int) (*faucet.FaucetResult, error) {
@@ -350,6 +358,83 @@ func TestProcessAccount_FaucetError(t *testing.T) {
 	}
 	if !strings.Contains(fmt.Sprintf("%v", event.Error), "failed to fund account") {
 		t.Errorf("Expected faucet error, got: %v", event.Error)
+	}
+}
+
+// Regression test for the 2026-12-04 mainnet incident: during a gas spike the
+// refund stayed unmined, the balance stayed below threshold, and every cycle
+// started a new claim. A claim the faucet hasn't mined yet must block the next one.
+func TestProcessAccount_PendingClaimBlocksRefund(t *testing.T) {
+	tests := []struct {
+		name            string
+		hasPendingClaim func(ctx context.Context, address string) (bool, error)
+		wantEvent       bool
+		wantErr         string
+	}{
+		{
+			name: "faucet has an unmined claim for the account",
+			hasPendingClaim: func(ctx context.Context, address string) (bool, error) {
+				return true, nil
+			},
+			wantEvent: false,
+		},
+		{
+			name: "faucet queue status unavailable",
+			hasPendingClaim: func(ctx context.Context, address string) (bool, error) {
+				return false, fmt.Errorf("connection refused")
+			},
+			wantEvent: true,
+			wantErr:   "failed to check faucet queue",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var checkedAddress string
+			fundCalled := false
+			mockFaucet := &mockFauceter{
+				hasPendingClaimFunc: func(ctx context.Context, address string) (bool, error) {
+					checkedAddress = address
+					return tt.hasPendingClaim(ctx, address)
+				},
+				fundWithRetryFunc: func(ctx context.Context, address string, amountBaseUnit float64, maxRetries int) (*faucet.FaucetResult, error) {
+					fundCalled = true
+					return &faucet.FaucetResult{Success: true}, nil
+				},
+			}
+
+			rs := &RefundScheduler{
+				node:             createTestNodeConfig("test-node", true),
+				collector:        &mockModuleCollector{balance: 2.0}, // below threshold
+				currencyRegistry: currency.NewDefaultRegistry(),
+				faucetClient:     mockFaucet,
+				ctx:              context.Background(),
+			}
+
+			refundThreshold := 5.0
+			refundTarget := 10.0
+			account := &config.Account{
+				Address:         "0x1234567890123456789012345678901234567890",
+				Name:            "test-account",
+				RefundThreshold: &refundThreshold,
+				RefundTarget:    &refundTarget,
+			}
+
+			event := rs.processAccount(context.Background(), account)
+
+			if fundCalled {
+				t.Error("faucet must not be asked for a new claim")
+			}
+			if checkedAddress != account.Address {
+				t.Errorf("expected queue check for %s, got %q", account.Address, checkedAddress)
+			}
+			if (event != nil) != tt.wantEvent {
+				t.Fatalf("expected event=%v, got %+v", tt.wantEvent, event)
+			}
+			if tt.wantErr != "" && !strings.Contains(fmt.Sprintf("%v", event.Error), tt.wantErr) {
+				t.Errorf("expected error containing %q, got: %v", tt.wantErr, event.Error)
+			}
+		})
 	}
 }
 

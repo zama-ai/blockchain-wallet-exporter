@@ -322,3 +322,54 @@ func TestRetryDoesNotStartSecondSession(t *testing.T) {
 		}
 	})
 }
+
+func TestHasPendingClaim(t *testing.T) {
+	const target = "0xb73c4989C8Db6291bc93BaD78e77a7cAE58c82e4"
+
+	claim := func(addr, status string) map[string]any {
+		// Same fields as PoWFaucet's buildQueueStatus.
+		return map[string]any{
+			"time": 1796428800, "session": "hashed", "target": addr, "amount": "52959084856884792",
+			"status": status, "error": nil, "nonce": 97, "hash": "0xabc",
+		}
+	}
+
+	tests := []struct {
+		name    string
+		claims  []map[string]any
+		code    int
+		want    bool
+		wantErr bool
+	}{
+		{name: "empty queue", claims: nil, code: http.StatusOK},
+		{name: "queued", claims: []map[string]any{claim(target, "queue")}, code: http.StatusOK, want: true},
+		{name: "processing", claims: []map[string]any{claim(target, "processing")}, code: http.StatusOK, want: true},
+		{name: "sent, not mined", claims: []map[string]any{claim(target, "pending")}, code: http.StatusOK, want: true},
+		{name: "address case differs", claims: []map[string]any{claim("0xb73c4989c8db6291bc93bad78e77a7cae58c82e4", "pending")}, code: http.StatusOK, want: true},
+		{name: "only history", claims: []map[string]any{claim(target, "confirmed"), claim(target, "failed")}, code: http.StatusOK},
+		{name: "pending for another address", claims: []map[string]any{claim("0x711EBE8aA590f9C9904ff279239E89dB2eFbC890", "pending")}, code: http.StatusOK},
+		{name: "faucet error", code: http.StatusInternalServerError, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/getQueueStatus" {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(tt.code)
+				_ = json.NewEncoder(w).Encode(map[string]any{"claims": tt.claims})
+			}))
+			defer server.Close()
+
+			got, err := NewClient(server.URL, 5*time.Second).HasPendingClaim(context.Background(), target)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("expected error=%v, got %v", tt.wantErr, err)
+			}
+			if got != tt.want {
+				t.Errorf("expected %v, got %v", tt.want, got)
+			}
+		})
+	}
+}

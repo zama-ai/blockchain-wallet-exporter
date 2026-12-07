@@ -5,6 +5,11 @@
 # This will set the replicaset count more information can be found here: https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/
 replicaCount: 1
 
+# Recreate so a rollout never runs two pods: each runs the auto-refund
+# scheduler and would claim from the faucet for the same accounts.
+strategy:
+  type: Recreate
+
 # This sets the container image more information can be found here: https://kubernetes.io/docs/concepts/containers/images/
 image:
   repository: ghcr.io/zama-ai/blockchain-wallet-exporter/blockchain-wallet-exporter
