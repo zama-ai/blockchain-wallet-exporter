@@ -24,8 +24,8 @@ builds:
       - linux
     main: main.go
     ldflags:
-      # The line below MUST align with the module in current provider/go.mod
-      - -X main.buildVersion={{ .Env.VERSION }} -X main.commit={{ .FullCommit }} -X main.date={{ .Date }}
+      # Must match the import path of pkg/version, which --version prints
+      - -X github.com/zama-ai/blockchain-wallet-exporter/pkg/version.Version={{ .Env.VERSION }} -X github.com/zama-ai/blockchain-wallet-exporter/pkg/version.Commit={{ .FullCommit }} -X github.com/zama-ai/blockchain-wallet-exporter/pkg/version.Date={{ .Date }}
 
 dockers:
   ##############
@@ -93,7 +93,7 @@ changelog:
       regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
       order: 0
     - title: "Bug fixes"
-      regexp: '^.*?bug(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?(fix|bug)(\([[:word:]]+\))??!?:.+$'
       order: 1
 
 release:
