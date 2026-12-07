@@ -367,24 +367,35 @@ func TestProcessAccount_FaucetError(t *testing.T) {
 func TestProcessAccount_PendingClaimBlocksRefund(t *testing.T) {
 	tests := []struct {
 		name            string
+		balance         float64
 		hasPendingClaim func(ctx context.Context, address string) (bool, error)
 		wantEvent       bool
 		wantErr         string
 	}{
 		{
-			name: "faucet has an unmined claim for the account",
+			name:    "faucet has an unmined claim for the account",
+			balance: 2.0, // below threshold
 			hasPendingClaim: func(ctx context.Context, address string) (bool, error) {
 				return true, nil
 			},
 			wantEvent: false,
 		},
 		{
-			name: "faucet queue status unavailable",
+			name:    "faucet queue status unavailable",
+			balance: 2.0, // below threshold
 			hasPendingClaim: func(ctx context.Context, address string) (bool, error) {
 				return false, fmt.Errorf("connection refused")
 			},
 			wantEvent: true,
 			wantErr:   "failed to check faucet queue",
+		},
+		{
+			name:    "faucet queue status unavailable, no refund needed",
+			balance: 7.0, // above threshold
+			hasPendingClaim: func(ctx context.Context, address string) (bool, error) {
+				return false, fmt.Errorf("connection refused")
+			},
+			wantEvent: false,
 		},
 	}
 
@@ -405,7 +416,7 @@ func TestProcessAccount_PendingClaimBlocksRefund(t *testing.T) {
 
 			rs := &RefundScheduler{
 				node:             createTestNodeConfig("test-node", true),
-				collector:        &mockModuleCollector{balance: 2.0}, // below threshold
+				collector:        &mockModuleCollector{balance: tt.balance},
 				currencyRegistry: currency.NewDefaultRegistry(),
 				faucetClient:     mockFaucet,
 				ctx:              context.Background(),
@@ -435,6 +446,58 @@ func TestProcessAccount_PendingClaimBlocksRefund(t *testing.T) {
 				t.Errorf("expected error containing %q, got: %v", tt.wantErr, event.Error)
 			}
 		})
+	}
+}
+
+// The pending claim mines right after the first read. If the balance is read
+// first, the queue then shows the claim as confirmed and the stale balance
+// triggers a second refund.
+func TestProcessAccount_ClaimMinedBetweenReads(t *testing.T) {
+	reads := 0
+	minedBeforeThisRead := func() bool {
+		reads++
+		return reads > 1
+	}
+	fundCalled := false
+
+	rs := &RefundScheduler{
+		node: createTestNodeConfig("test-node", true),
+		collector: &mockModuleCollector{
+			collectFunc: func(ctx context.Context, account *config.Account) (*collector.BaseResult, error) {
+				balance := 2.0 // below threshold
+				if minedBeforeThisRead() {
+					balance = 9.0 // refund included
+				}
+				return &collector.BaseResult{NodeName: "test-node", Account: *account, Value: balance, Health: 1.0}, nil
+			},
+		},
+		currencyRegistry: currency.NewDefaultRegistry(),
+		faucetClient: &mockFauceter{
+			hasPendingClaimFunc: func(ctx context.Context, address string) (bool, error) {
+				return !minedBeforeThisRead(), nil
+			},
+			fundWithRetryFunc: func(ctx context.Context, address string, amountBaseUnit float64, maxRetries int) (*faucet.FaucetResult, error) {
+				fundCalled = true
+				return &faucet.FaucetResult{Success: true}, nil
+			},
+		},
+		ctx: context.Background(),
+	}
+
+	refundThreshold := 5.0
+	refundTarget := 10.0
+	account := &config.Account{
+		Address:         "0x1234567890123456789012345678901234567890",
+		Name:            "test-account",
+		RefundThreshold: &refundThreshold,
+		RefundTarget:    &refundTarget,
+	}
+
+	if event := rs.processAccount(context.Background(), account); event != nil {
+		t.Errorf("expected no event, got %+v", event)
+	}
+	if fundCalled {
+		t.Error("refunded from a balance read before the pending claim mined")
 	}
 }
 

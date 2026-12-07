@@ -252,6 +252,11 @@ func (rs *RefundScheduler) processAccount(ctx context.Context, account *config.A
 		Timestamp:      startTime,
 	}
 
+	// The balance is read at the latest block, so it doesn't include a refund
+	// that is still waiting to be mined. Ask the faucet before reading the
+	// balance: a claim that is no longer pending by then is in the balance.
+	pending, queueErr := rs.faucetClient.HasPendingClaim(ctx, account.Address)
+
 	// Get current balance (returned in metricsUnit after conversion from blockchain's native unit)
 	// For EVM: blockchain returns wei, collector converts to metricsUnit (e.g., eth for human readability)
 	result, err := rs.collector.CollectAccountBalance(ctx, account)
@@ -346,18 +351,16 @@ func (rs *RefundScheduler) processAccount(ctx context.Context, account *config.A
 	}
 	logger.Debugf("%s Refund calculation: %.0f (target) - %.0f (current) = %.0f %s", rs.logPrefix(), targetBase, currentBalanceBase, refundAmountBase, baseUnitName)
 
-	// The balance is read at the latest block, so it doesn't include a refund
-	// that is still waiting to be mined. Ask the faucet, and don't claim blind
-	// if it can't answer: during a gas spike every cycle would add a claim.
-	pending, err := rs.faucetClient.HasPendingClaim(ctx, account.Address)
-	if err != nil {
-		event.Error = fmt.Errorf("failed to check faucet queue: %w", err)
+	// Don't claim blind if the faucet couldn't answer: during a gas spike
+	// every cycle would add a claim.
+	if queueErr != nil {
+		event.Error = fmt.Errorf("failed to check faucet queue: %w", queueErr)
 		event.Duration = time.Since(startTime)
-		logger.Errorf("%s Not refunding account %s: failed to check faucet queue: %v", rs.logPrefix(), account.Name, err)
+		logger.Errorf("%s Not refunding account %s: failed to check faucet queue: %v", rs.logPrefix(), account.Name, queueErr)
 		return event
 	}
 	if pending {
-		logger.Infof("%s Account %s balance %.6f %s is below threshold %.6f %s, but the faucet already has an unmined claim for it; not refunding",
+		logger.Warnf("%s Account %s balance %.6f %s is below threshold %.6f %s, but the faucet already has an unmined claim for it; not refunding",
 			rs.logPrefix(), account.Name, result.Value, collectorUnit, *account.RefundThreshold, collectorUnit)
 		return nil
 	}
